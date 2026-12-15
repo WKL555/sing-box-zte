@@ -1,0 +1,101 @@
+name: Build ZXSEC XHTTP Client (Linux ARM64)
+
+on:
+  push:
+    branches:
+      - zte-zxsec-xhttp
+    paths:
+      - "option/**"
+      - "constant/v2ray.go"
+      - "transport/v2ray/**"
+      - "transport/v2rayxhttp/**"
+      - ".github/workflows/build-zxsec-xhttp.yml"
+      - "go.mod"
+      - "go.sum"
+      - "common/tls/**"
+      - "common/zxsec/**"
+      - "common/ktls/**"
+      - "third_party/go-zx279133-sec/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.26"
+  GOTOOLCHAIN: local
+  BUILD_TAGS: "with_quic,with_utls,with_clash_api,with_zxsec_slim,badlinkname,tfogo_checklinkname0"
+
+jobs:
+  build:
+    name: Verify & Build Linux ARM64 (Cortex-A53)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Verify XHTTP transport integration
+        run: |
+          set -euo pipefail
+          go mod download
+          go vet -tags "${BUILD_TAGS}" ./option ./transport/v2ray ./transport/v2rayxhttp
+          go test -count=1 -tags "${BUILD_TAGS}" ./option ./transport/v2ray ./transport/v2rayxhttp
+
+      - name: Cross-compile static ARM64 binary
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="zxsec-xhttp-${GITHUB_SHA::12}"
+          SHARED_LDFLAGS="$(tr '\n' ' ' < release/LDFLAGS)"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+            -trimpath \
+            -tags "${BUILD_TAGS}" \
+            -ldflags "-s -w -buildid= ${SHARED_LDFLAGS} -X 'github.com/sagernet/sing-box/constant.Version=${VERSION}'" \
+            -o "dist/sing-box-linux-arm64-${VERSION}" \
+            ./cmd/sing-box
+
+          FILE_INFO="$(file "dist/sing-box-linux-arm64-${VERSION}")"
+          echo "${FILE_INFO}"
+          case "${FILE_INFO}" in
+            *"ELF 64-bit LSB executable"*"ARM aarch64"*"statically linked"*) ;;
+            *)
+              echo "ERROR: expected a statically linked Linux ARM64 ELF" >&2
+              exit 1
+              ;;
+          esac
+
+          gzip -9 -n -c "dist/sing-box-linux-arm64-${VERSION}" > "dist/sing-box-linux-arm64-${VERSION}.gz"
+          sha256sum dist/* > dist/SHA256SUMS
+          {
+            echo "## ZXSEC + XHTTP ARM64 build"
+            echo "- Version: ${VERSION}"
+            echo "- Target: Linux ARM64 / Cortex-A53"
+            echo "- Tags: ${BUILD_TAGS}"
+            echo "- XHTTP modes: auto, stream-one, stream-up, packet-up"
+            echo "- XHTTP is registered for VLESS outbound client transport only; no XHTTP inbound/server registration."
+            echo "- ZX279133 SEC and existing kTLS implementation are retained from the zte-zxsec base."
+            echo ""
+            echo "### SHA256"
+            cat dist/SHA256SUMS
+          } > dist/BUILD_INFO.md
+
+      - name: Upload ARM64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sing-box-zxsec-xhttp-linux-arm64-${{ github.sha }}
+          path: |
+            dist/sing-box-linux-arm64-*.gz
+            dist/SHA256SUMS
+            dist/BUILD_INFO.md
+          retention-days: 14
